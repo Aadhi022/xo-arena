@@ -1,0 +1,200 @@
+/* =========================================================
+   XO ARENA — ANIMATIONS & MICRO-INTERACTIONS (animations.css)
+   GPU-friendly transforms & opacity with reduced-motion support
+   ========================================================= */
+
+@keyframes auroraFloatA {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(70px, 50px, 0) scale(1.12); }
+}
+
+@keyframes auroraFloatB {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(-65px, 60px, 0) scale(1.08); }
+}
+
+@keyframes auroraFloatC {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(55px, -45px, 0) scale(1.14); }
+}
+
+@keyframes pulseDot {
+  0%   { box-shadow: 0 0 0 0 rgba(98, 230, 213, 0.65); }
+  70%  { box-shadow: 0 0 0 8px rgba(98, 230, 213, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(98, 230, 213, 0); }
+}
+
+@keyframes screenFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fade-in-up {
+  animation: fadeInUp 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.delay-1 {
+  animation-delay: 120ms;
+}
+
+@keyframes floatGentle {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-7px); }
+}
+
+@keyframes radarPulse {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Symbol Placement Scale-in + Fade */
+@keyframes symbolPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.symbol-animate {
+  animation: symbolPop 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Winning Strike Line */
+@keyframes drawWinLine {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Match Found Slide-In Cards */
+@keyframes slideInLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideInRight {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.slide-in-left {
+  animation: slideInLeft 400ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.slide-in-right {
+  animation: slideInRight 400ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Floating Quick Reaction Bubble */
+@keyframes reactionFloat {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.7);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.1);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(-22px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-34px) scale(0.9);
+  }
+}
+
+.reaction-bubble {
+  display: inline-block;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(17, 24, 42, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  font-size: 1rem;
+  font-weight: 700;
+  animation: reactionFloat 1.5s ease-out forwards;
+}
+
+/* Modal & Toast */
+@keyframes modalPop {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mode-card:hover .spin-slow-hover {
+  animation: spin 6s linear infinite;
+}
+
+/* Respect User Reduced Motion Preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

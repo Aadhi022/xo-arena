@@ -1,0 +1,188 @@
+/* =========================================================
+   XO ARENA — RESPONSIVE LAYOUTS (responsive.css)
+   Tablets, Laptops, Android Smartphones & iPhones
+   ========================================================= */
+
+/* Tablets & Small Laptops */
+@media (max-width: 1024px) {
+  .hero-layout {
+    grid-template-columns: 1fr;
+    text-align: center;
+    gap: 44px;
+    padding-top: 12px;
+  }
+
+  .hero-subtitle {
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .hero-cta-group,
+  .hero-metrics {
+    justify-content: center;
+  }
+
+  .modes-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .game-main-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .game-side-panel {
+    max-width: 440px;
+    width: 100%;
+    margin: 0 auto;
+  }
+}
+
+/* Mobile Devices (<= 768px) */
+@media (max-width: 768px) {
+  :root {
+    --nav-height: 64px;
+  }
+
+  .nav-links,
+  .connection-pill,
+  .nav-username {
+    display: none;
+  }
+
+  .mobile-only {
+    display: inline-flex;
+  }
+
+  .btn-profile {
+    padding: 4px;
+  }
+
+  .modes-grid,
+  .podium-grid,
+  .howto-grid,
+  .room-players-grid {
+    grid-template-columns: 1fr;
+  }
+
+  /* Compact Stacked Players Bar on Mobile */
+  .players-bar {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .status-center {
+    grid-column: 1 / -1;
+    order: 3;
+    margin-top: 4px;
+  }
+
+  .player-card {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .avatar-md {
+    width: 34px;
+    height: 34px;
+    font-size: 0.78rem;
+  }
+
+  .player-name {
+    font-size: 0.85rem;
+    max-width: 82px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .player-score {
+    font-size: 1.45rem;
+    min-width: 24px;
+  }
+
+  .board-frame {
+    padding: 12px;
+    border-radius: 20px;
+  }
+
+  .xo-board {
+    gap: 9px;
+  }
+
+  .xo-cell {
+    border-radius: 13px;
+  }
+
+  .win-line-svg {
+    inset: 12px;
+    width: calc(100% - 24px);
+    height: calc(100% - 24px);
+  }
+
+  .board-controls {
+    justify-content: center;
+  }
+
+  .floating-chip {
+    display: none;
+  }
+
+  .results-stats-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .lb-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .lb-search {
+    max-width: none;
+  }
+
+  .vs-cards-row {
+    flex-direction: column;
+  }
+
+  .vs-player-card {
+    width: 100%;
+  }
+
+  .matchmaking-panel,
+  .room-panel,
+  .results-card {
+    padding: 28px 20px;
+  }
+
+  .toast-container {
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    max-width: none;
+  }
+}
+
+/* Small Phones (<= 420px) */
+@media (max-width: 420px) {
+  .hero-metrics {
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+
+  .metric-divider {
+    display: none;
+  }
+
+  .hero-cta-group .btn {
+    width: 100%;
+  }
+
+  .presence-label {
+    display: none;
+  }
+
+  .room-code-value {
+    font-size: 1.4rem;
+  }
+}
