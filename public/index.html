@@ -4,6 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="XO ARENA — Premium multiplayer Tic-Tac-Toe platform. Challenge friends or compete online in real time." />
+  <meta name="theme-color" content="#0B1020" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="XO ARENA" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <title>XO ARENA — Multiplayer Tic-Tac-Toe</title>
 
   <!-- Google Fonts: Manrope (Headings) & Inter (Body) -->
@@ -87,7 +94,7 @@
         <div class="hero-content fade-in-up">
           <div class="live-badge glass-pill">
             <span class="pulse-dot"></span>
-            <span><strong id="live-player-count">1,284</strong> players online now</span>
+            <span><strong id="live-player-count">1</strong> players online now</span>
           </div>
 
           <h1 id="hero-heading" class="hero-title">
@@ -450,6 +457,7 @@
             <div id="game-status-banner" class="status-banner glass-pill">
               <span id="status-spinner" class="mini-spinner hidden"></span>
               <span id="game-status-text">PLAYER X'S TURN</span>
+              <span id="turn-timer-pill" class="turn-timer-pill hidden" aria-live="polite">15s</span>
             </div>
             <div class="series-meta">
               <span>Best of 5</span>
@@ -735,9 +743,9 @@
           </div>
         </div>
         <div class="profile-stats-mini glass-inner">
-          <div><span class="stat-lbl">Wins</span><strong id="prof-wins">18</strong></div>
-          <div><span class="stat-lbl">Losses</span><strong id="prof-losses">10</strong></div>
-          <div><span class="stat-lbl">Draws</span><strong id="prof-draws">4</strong></div>
+          <div><span class="stat-lbl">Wins</span><strong id="prof-wins">0</strong></div>
+          <div><span class="stat-lbl">Losses</span><strong id="prof-losses">0</strong></div>
+          <div><span class="stat-lbl">Draws</span><strong id="prof-draws">0</strong></div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-glass" data-close-modal="modal-profile">Cancel</button>

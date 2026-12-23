@@ -4,8 +4,17 @@
 
 (() => {
   const PROFILE_KEY = 'xo_arena_profile_v1';
+  const ACTIVE_ROOM_KEY = 'xo_arena_active_room_v1';
 
   const profile = loadProfile();
+  window.XOProfile = profile;
+
+  function generatePlayerId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
 
   function makeInitials(name) {
     const clean = (name || 'P1').trim();
@@ -17,16 +26,33 @@
   function loadProfile() {
     try {
       const saved = JSON.parse(localStorage.getItem(PROFILE_KEY));
-      if (saved && saved.name) return saved;
+      if (saved && saved.name) {
+        if (!saved.playerId) {
+          saved.playerId = generatePlayerId();
+          localStorage.setItem(PROFILE_KEY, JSON.stringify(saved));
+        }
+        return saved;
+      }
     } catch {}
-    return { name: 'PlayerOne', initials: 'P1', accent: 'cyan' };
+    const fresh = {
+      playerId: generatePlayerId(),
+      name: 'PlayerOne',
+      initials: 'P1',
+      accent: 'cyan',
+    };
+    try {
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(fresh));
+    } catch {}
+    return fresh;
   }
 
   function saveProfile(name, accent) {
     profile.name = name.trim() || 'PlayerOne';
     profile.initials = makeInitials(profile.name);
     profile.accent = accent || 'cyan';
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+    try {
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+    } catch {}
     syncProfileUI();
   }
 
@@ -45,6 +71,27 @@
     navAvatar.className = `avatar-circle avatar-sm ${accentClass}`;
   }
 
+  async function refreshProfileStats() {
+    const winsEl = document.getElementById('prof-wins');
+    const lossesEl = document.getElementById('prof-losses');
+    const drawsEl = document.getElementById('prof-draws');
+    if (!winsEl || !lossesEl || !drawsEl) return;
+
+    try {
+      const res = await fetch(`/api/leaderboard?playerId=${encodeURIComponent(profile.playerId)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const me = data.me || { wins: 0, losses: 0, draws: 0 };
+      winsEl.textContent = me.wins;
+      lossesEl.textContent = me.losses;
+      drawsEl.textContent = me.draws;
+    } catch {
+      winsEl.textContent = '0';
+      lossesEl.textContent = '0';
+      drawsEl.textContent = '0';
+    }
+  }
+
   // Animated Landing Page XO Board Loop
   function startHeroBoardAnimation() {
     const cells = document.querySelectorAll('#hero-preview-board .preview-cell');
@@ -59,7 +106,7 @@
       { idx: 6, mark: 'X' },
       { idx: 3, mark: 'O' },
       { idx: 8, mark: 'X' },
-      { idx: 5, mark: 'O' }, // O wins middle row [3,4,5]
+      { idx: 5, mark: 'O' },
     ];
 
     let step = 0;
@@ -80,7 +127,6 @@
         step++;
         setTimeout(tick, 680);
       } else {
-        // Draw middle-row win line for O
         winLine.setAttribute('x1', 30);
         winLine.setAttribute('y1', 150);
         winLine.setAttribute('x2', 270);
@@ -94,16 +140,23 @@
     tick();
   }
 
-  // Subtle Live Player Count Fluctuation
-  function startLiveCounter() {
+  // Real Online Player Count synced from Socket.IO server
+  function bindLiveOnlineCount() {
     const el = document.getElementById('live-player-count');
     if (!el) return;
-    let count = 1284;
-    setInterval(() => {
-      count += Math.floor(Math.random() * 7) - 3;
-      if (count < 1100) count = 1150;
-      el.textContent = count.toLocaleString();
-    }, 4500);
+
+    el.textContent = '1';
+    SocketClient.on('onlineCount', (count) => {
+      if (typeof count === 'number' && count >= 0) {
+        el.textContent = count.toLocaleString();
+      }
+    });
+  }
+
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
   }
 
   function bindEvents() {
@@ -141,8 +194,8 @@
         mode: 'computer',
         mySymbol: 'X',
         aiDifficulty: selectedDifficulty,
-        playerX: { name: profile.name, initials: profile.initials, online: true },
-        playerO: { name: botLabel, initials: 'AI', online: true },
+        playerX: { name: profile.name, initials: profile.initials, accent: profile.accent, online: true },
+        playerO: { name: botLabel, initials: 'AI', accent: 'purple', online: true },
       });
     });
 
@@ -172,8 +225,8 @@
       Game.startMatch({
         mode: 'local',
         mySymbol: 'X',
-        playerX: { name: profile.name, initials: profile.initials, online: true },
-        playerO: { name: 'Player O', initials: 'PO', online: true },
+        playerX: { name: profile.name, initials: profile.initials, accent: profile.accent, online: true },
+        playerO: { name: 'Player O', initials: 'PO', accent: 'purple', online: true },
       });
     });
 
@@ -184,6 +237,7 @@
       document.querySelectorAll('#avatar-picker .swatch').forEach((s) => {
         s.classList.toggle('active', s.dataset.accent === profile.accent);
       });
+      refreshProfileStats();
       UI.openModal('modal-profile');
     };
 
@@ -205,14 +259,19 @@
       UI.closeModal('modal-profile');
       UI.toast('Profile updated!', 'success');
     });
-  }
 
-  function handleUrlInvite() {
-    const params = new URLSearchParams(window.location.search);
-    const roomCode = params.get('room');
-    if (roomCode) {
-      setTimeout(() => RoomLobby.joinRoom(roomCode, profile), 350);
-    }
+    // Auto-rejoin room after accidental refresh or brief socket reconnect
+    SocketClient.on('connect', () => {
+      const params = new URLSearchParams(window.location.search);
+      const urlRoom = params.get('room');
+      const savedRoom = sessionStorage.getItem(ACTIVE_ROOM_KEY);
+
+      if (urlRoom) {
+        RoomLobby.joinRoom(urlRoom, profile);
+      } else if (savedRoom && (UI.getCurrentScreen() === 'game' || UI.getCurrentScreen() === 'room' || UI.getCurrentScreen() === 'landing')) {
+        RoomLobby.attemptReconnect(savedRoom, profile);
+      }
+    });
   }
 
   // Bootstrap Application
@@ -223,13 +282,23 @@
     Leaderboard.init();
     syncProfileUI();
     bindEvents();
+    bindLiveOnlineCount();
     startHeroBoardAnimation();
-    startLiveCounter();
+    registerServiceWorker();
 
     if (SocketClient.CONFIG.AUTO_CONNECT) {
       SocketClient.connect();
     }
 
-    handleUrlInvite();
+    // Fallback for Demo Mode invite link when no server connects
+    const params = new URLSearchParams(window.location.search);
+    const roomCode = params.get('room');
+    if (roomCode) {
+      setTimeout(() => {
+        if (!SocketClient.isConnected()) {
+          RoomLobby.joinRoom(roomCode, profile);
+        }
+      }, 900);
+    }
   });
 })();

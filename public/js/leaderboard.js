@@ -1,40 +1,52 @@
 /* =========================================================
    XO ARENA — LEADERBOARD MODULE (js/leaderboard.js)
-   Mock demonstration data ready to swap with backend API
+   Fetches persistent rankings from /api/leaderboard
+   (Supabase when configured, local JSON store fallback)
    ========================================================= */
 
 const Leaderboard = (() => {
-  const players = [
-    { rank: 1, name: 'Nova_X', initials: 'NX', accent: 'avatar-teal', wins: 142, losses: 19, draws: 11 },
-    { rank: 2, name: 'Cipher_O', initials: 'CO', accent: 'avatar-x', wins: 129, losses: 24, draws: 14 },
-    { rank: 3, name: 'AetherGrid', initials: 'AG', accent: 'avatar-o', wins: 118, losses: 29, draws: 9 },
-    { rank: 4, name: 'KairoVex', initials: 'KV', accent: 'avatar-x', wins: 104, losses: 31, draws: 12 },
-    { rank: 5, name: 'Lumina99', initials: 'L9', accent: 'avatar-o', wins: 96, losses: 33, draws: 15 },
-    { rank: 6, name: 'ZephyrPlay', initials: 'ZP', accent: 'avatar-teal', wins: 88, losses: 38, draws: 10 },
-    { rank: 7, name: 'Vortex_99', initials: 'V9', accent: 'avatar-o', wins: 81, losses: 40, draws: 8 },
-    { rank: 8, name: 'EchoPulse', initials: 'EP', accent: 'avatar-x', wins: 74, losses: 41, draws: 13 },
-  ];
+  let players = [];
+  let source = 'local';
+  let loadedOnce = false;
 
-  function winRate(p) {
-    const total = p.wins + p.losses + p.draws;
-    return total ? Math.round((p.wins / total) * 100) : 0;
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function accentClass(accent) {
+    if (accent === 'purple') return 'avatar-o';
+    if (accent === 'teal') return 'avatar-teal';
+    return 'avatar-x';
   }
 
   function renderPodium() {
     const podium = document.getElementById('lb-podium');
     if (!podium) return;
-    // Order visually: #2, #1, #3 on desktop
-    const top3 = [players[1], players[0], players[2]];
-    podium.innerHTML = top3
+
+    if (!players.length) {
+      podium.innerHTML = '';
+      return;
+    }
+
+    // Visual order on desktop: #2, #1, #3 when 3+ exist
+    const top = players.slice(0, 3);
+    const ordered = top.length >= 3 ? [top[1], top[0], top[2]] : top;
+
+    podium.innerHTML = ordered
       .map(
         (p) => `
       <div class="podium-card glass-card rank-${p.rank}">
         <span class="podium-rank">#${p.rank}</span>
-        <span class="avatar-circle avatar-lg ${p.accent}">${p.initials}</span>
-        <h3>${p.name}</h3>
+        <span class="avatar-circle avatar-lg ${accentClass(p.accent)}">${escapeHtml(p.initials)}</span>
+        <h3>${escapeHtml(p.name)}</h3>
         <div class="podium-stats">
           <span><strong>${p.wins}</strong> W</span>
-          <span><strong>${winRate(p)}%</strong> WR</span>
+          <span><strong>${p.winRate}%</strong> WR</span>
         </div>
       </div>`
       )
@@ -44,11 +56,22 @@ const Leaderboard = (() => {
   function renderTable(filter = '') {
     const tbody = document.getElementById('lb-tbody');
     if (!tbody) return;
+
+    if (!loadedOnce) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">Loading rankings...</td></tr>`;
+      return;
+    }
+
     const query = filter.trim().toLowerCase();
-    const list = players.filter((p) => p.name.toLowerCase().includes(query));
+    const list = players.filter((p) => (p.name || '').toLowerCase().includes(query));
+
+    if (!players.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No ranked matches recorded yet. Finish an online Best-of-5 match to claim #1!</td></tr>`;
+      return;
+    }
 
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No players match "${filter}".</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No players match "${escapeHtml(filter)}".</td></tr>`;
       return;
     }
 
@@ -59,27 +82,73 @@ const Leaderboard = (() => {
         <td><strong>#${p.rank}</strong></td>
         <td>
           <div class="lb-player-cell">
-            <span class="avatar-circle avatar-sm ${p.accent}">${p.initials}</span>
-            <span>${p.name}</span>
+            <span class="avatar-circle avatar-sm ${accentClass(p.accent)}">${escapeHtml(p.initials)}</span>
+            <span>${escapeHtml(p.name)}</span>
           </div>
         </td>
         <td class="x-color"><strong>${p.wins}</strong></td>
         <td>${p.losses}</td>
         <td>${p.draws}</td>
-        <td><span class="wr-pill">${winRate(p)}%</span></td>
+        <td><span class="wr-pill">${p.winRate}%</span></td>
       </tr>`
       )
       .join('');
   }
 
+  function renderUserRank(me) {
+    const rankEl = document.getElementById('lb-user-rank');
+    const wrEl = document.getElementById('lb-user-wr');
+    if (!rankEl || !wrEl) return;
+
+    if (me) {
+      rankEl.textContent = `#${me.rank}`;
+      wrEl.textContent = `${me.winRate}%`;
+    } else {
+      rankEl.textContent = 'Unranked';
+      wrEl.textContent = '0%';
+    }
+  }
+
+  async function refresh() {
+    const playerId = window.XOProfile?.playerId || '';
+    const searchVal = document.getElementById('lb-search-input')?.value || '';
+    try {
+      const qs = playerId ? `?playerId=${encodeURIComponent(playerId)}` : '';
+      const res = await fetch(`/api/leaderboard${qs}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      players = Array.isArray(data.players) ? data.players : [];
+      source = data.source || 'local';
+      loadedOnce = true;
+      renderPodium();
+      renderTable(searchVal);
+      renderUserRank(data.me || null);
+    } catch {
+      loadedOnce = true;
+      renderPodium();
+      const tbody = document.getElementById('lb-tbody');
+      if (tbody && !players.length) {
+        tbody.innerHTML = `<tr><td colspan="6" class="empty-state">Connect to the server to view live global rankings.</td></tr>`;
+      }
+      renderUserRank(null);
+    }
+  }
+
   function init() {
-    renderPodium();
     renderTable();
+    refresh();
+
     const search = document.getElementById('lb-search-input');
     if (search) {
       search.addEventListener('input', (e) => renderTable(e.target.value));
     }
+
+    document.querySelectorAll('[data-nav="leaderboard"]').forEach((btn) => {
+      btn.addEventListener('click', () => refresh());
+    });
   }
 
-  return { init, renderTable };
+  const api = { init, refresh, renderTable, getSource: () => source };
+  window.Leaderboard = api;
+  return api;
 })();

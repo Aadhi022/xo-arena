@@ -3,10 +3,15 @@
    ========================================================= */
 
 const RoomLobby = (() => {
+  const ACTIVE_ROOM_KEY = 'xo_arena_active_room_v1';
+
   let activeCode = null;
+  let mySymbol = 'X';
   let guestJoined = false;
   let hostProfile = null;
   let guestProfile = null;
+  let pendingJoin = false;
+  let lastLocalProfile = null;
 
   function generateCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -24,10 +29,32 @@ const RoomLobby = (() => {
     return url.toString();
   }
 
+  function clearActiveRoom() {
+    try {
+      sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+    } catch {}
+  }
+
+  function saveActiveRoom(code) {
+    try {
+      sessionStorage.setItem(ACTIVE_ROOM_KEY, code);
+    } catch {}
+  }
+
+  function accentClass(accent, fallback) {
+    if (accent === 'purple') return 'avatar-o';
+    if (accent === 'teal') return 'avatar-teal';
+    if (accent === 'cyan') return 'avatar-x';
+    return fallback;
+  }
+
   function renderLobby() {
+    if (!activeCode || !hostProfile) return;
     document.getElementById('display-room-code').textContent = activeCode;
     document.getElementById('room-host-name').textContent = hostProfile.name;
-    document.getElementById('room-host-avatar').textContent = hostProfile.initials;
+    const hostAvatar = document.getElementById('room-host-avatar');
+    hostAvatar.textContent = hostProfile.initials;
+    hostAvatar.className = `avatar-circle avatar-md ${accentClass(hostProfile.accent, 'avatar-x')}`;
 
     const badge = document.getElementById('room-status-badge');
     const waitingEl = document.getElementById('room-guest-waiting');
@@ -41,7 +68,9 @@ const RoomLobby = (() => {
       waitingEl.classList.add('hidden');
       joinedEl.classList.remove('hidden');
       document.getElementById('room-guest-name').textContent = guestProfile.name;
-      document.getElementById('room-guest-avatar').textContent = guestProfile.initials;
+      const guestAvatar = document.getElementById('room-guest-avatar');
+      guestAvatar.textContent = guestProfile.initials;
+      guestAvatar.className = `avatar-circle avatar-md ${accentClass(guestProfile.accent, 'avatar-o')}`;
       startBtn.disabled = false;
       simBtn.classList.add('hidden');
     } else {
@@ -56,12 +85,15 @@ const RoomLobby = (() => {
 
   function createRoom(playerProfile, autoCopyInvite = false) {
     activeCode = generateCode();
+    mySymbol = 'X';
     hostProfile = playerProfile;
+    lastLocalProfile = playerProfile;
     guestJoined = false;
     guestProfile = null;
+    pendingJoin = false;
 
-    // Emit joinRoom to live Socket.IO server if connected
-    SocketClient.joinRoom(activeCode);
+    const sent = SocketClient.joinRoom(activeCode, playerProfile);
+    if (sent) saveActiveRoom(activeCode);
 
     renderLobby();
     UI.navigateTo('room');
@@ -74,32 +106,38 @@ const RoomLobby = (() => {
   }
 
   function joinRoom(code, playerProfile) {
-    const clean = code.trim().toUpperCase();
+    const clean = (code || '').trim().toUpperCase();
     if (clean.length < 3) {
       UI.toast('Please enter a valid room code.', 'error');
       return;
     }
 
     activeCode = clean;
-    hostProfile = { name: 'RoomHost', initials: 'RH' };
+    lastLocalProfile = playerProfile;
+    hostProfile = { name: 'Waiting...', initials: '?', accent: 'cyan' };
     guestProfile = playerProfile;
-    guestJoined = true;
+    guestJoined = false;
+    pendingJoin = true;
 
-    const sent = SocketClient.joinRoom(clean);
+    const sent = SocketClient.joinRoom(clean, playerProfile);
     if (sent) {
       UI.toast(`Joining room ${clean}...`, 'info');
-      Game.startMatch({
-        mode: 'room',
-        roomId: clean,
-        mySymbol: 'O',
-        playerX: { name: 'Host', initials: 'HX', online: true },
-        playerO: { name: playerProfile.name, initials: playerProfile.initials, online: true },
-      });
     } else {
+      pendingJoin = false;
+      guestJoined = true;
+      hostProfile = { name: 'RoomHost', initials: 'RH', accent: 'cyan' };
       renderLobby();
       UI.navigateTo('room');
       UI.toast(`Joined room ${clean} (Demo Mode)`, 'success');
     }
+  }
+
+  function attemptReconnect(code, playerProfile) {
+    if (!code) return;
+    activeCode = code.trim().toUpperCase();
+    lastLocalProfile = playerProfile;
+    pendingJoin = true;
+    SocketClient.joinRoom(activeCode, playerProfile);
   }
 
   function init() {
@@ -113,14 +151,17 @@ const RoomLobby = (() => {
 
     document.getElementById('btn-leave-room').addEventListener('click', () => {
       SoundFX.click();
+      if (activeCode) SocketClient.leaveRoom(activeCode);
+      clearActiveRoom();
       activeCode = null;
+      pendingJoin = false;
       UI.navigateTo('modes');
     });
 
     document.getElementById('btn-simulate-guest').addEventListener('click', () => {
       SoundFX.matchFound();
       guestJoined = true;
-      guestProfile = { name: 'Alex_Friend', initials: 'AF' };
+      guestProfile = { name: 'Alex_Friend', initials: 'AF', accent: 'purple' };
       renderLobby();
       UI.toast('Alex_Friend joined your room!', 'success');
     });
@@ -131,25 +172,64 @@ const RoomLobby = (() => {
       Game.startMatch({
         mode: 'room',
         roomId: activeCode,
-        mySymbol: 'X',
-        playerX: { name: hostProfile.name, initials: hostProfile.initials, online: true },
-        playerO: { name: guestProfile.name, initials: guestProfile.initials, online: true },
+        mySymbol,
+        playerX: { ...hostProfile, online: true },
+        playerO: { ...guestProfile, online: true },
       });
     });
 
-    // If backend sends a live gameState with 2 players while in lobby, enter game
+    SocketClient.on('playerAssigned', ({ symbol, roomId, reconnected }) => {
+      mySymbol = symbol;
+      activeCode = roomId;
+      pendingJoin = false;
+      saveActiveRoom(roomId);
+      if (reconnected) {
+        UI.toast(`Reconnected to room ${roomId}!`, 'success');
+      }
+    });
+
+    SocketClient.on('errorMsg', (msg) => {
+      if (pendingJoin) {
+        pendingJoin = false;
+        clearActiveRoom();
+      }
+      if (msg && msg.toLowerCase().includes('full')) {
+        UI.navigateTo('modes');
+      }
+    });
+
+    // When backend sends a live gameState, sync lobby or transition directly to game
     SocketClient.on('gameState', (room) => {
-      if (UI.getCurrentScreen() === 'room' && room && Object.keys(room.players || {}).length >= 2) {
-        Game.startMatch({
-          mode: 'room',
-          roomId: activeCode,
-          mySymbol: 'X',
-          playerX: { name: hostProfile.name, initials: hostProfile.initials, online: true },
-          playerO: { name: 'Opponent', initials: 'OP', online: true },
-        });
+      if (!room || !room.playerProfiles) return;
+      const pX = room.playerProfiles.X;
+      const pO = room.playerProfiles.O;
+
+      if (pX) hostProfile = pX;
+      if (pO) {
+        guestProfile = pO;
+        guestJoined = true;
+      }
+
+      const screen = UI.getCurrentScreen();
+      if (pX && pO && (screen === 'room' || screen === 'landing' || screen === 'modes' || pendingJoin)) {
+        activeCode = room.roomId || activeCode;
+        pendingJoin = false;
+        // Avoid re-initializing if already playing this exact room
+        if (screen !== 'game') {
+          Game.startMatch({
+            mode: 'room',
+            roomId: activeCode,
+            mySymbol,
+            playerX: { ...pX, online: pX.connected !== false },
+            playerO: { ...pO, online: pO.connected !== false },
+            serverState: room,
+          });
+        }
+      } else if (screen === 'room') {
+        renderLobby();
       }
     });
   }
 
-  return { init, createRoom, joinRoom };
+  return { init, createRoom, joinRoom, attemptReconnect, clearActiveRoom };
 })();

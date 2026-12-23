@@ -1,52 +1,39 @@
 /* =========================================================
    XO ARENA — SOCKET.IO CLIENT INTEGRATION (js/socket.js)
-   Configurable client layer separated from UI logic.
-   Does NOT modify or invent backend server code.
+   Single configuration point & live event contract.
    ========================================================= */
 
 const SocketClient = (() => {
-  /**
-   * SINGLE CONFIGURATION POINT
-   * Update SERVER_URL to your deployed Socket.IO backend (e.g., Render URL)
-   * or leave as window.location.origin when served from the same Node server.
-   */
   const CONFIG = {
     SERVER_URL: window.location.origin.startsWith('http')
       ? window.location.origin
       : 'http://localhost:3000',
     AUTO_CONNECT: true,
 
-    /**
-     * EVENT CONTRACT MAPPING
-     * Existing backend events (verified):
-     *   - joinRoom, makeMove, resetGame
-     *   - playerAssigned, gameState, playerLeft, errorMsg
-     *
-     * Documented placeholders below: update these names to match your backend
-     * once those backend handlers are implemented.
-     */
     EVENTS: {
-      // Verified existing backend events
+      // Core authoritative room & game events
       JOIN_ROOM: 'joinRoom',
+      LEAVE_ROOM: 'leaveRoom',
       MAKE_MOVE: 'makeMove',
+      REQUEST_REMATCH: 'requestRematch',
       RESET_GAME: 'resetGame',
       PLAYER_ASSIGNED: 'playerAssigned',
       GAME_STATE: 'gameState',
       PLAYER_LEFT: 'playerLeft',
       ERROR_MSG: 'errorMsg',
 
-      // Documented placeholders (enable/align when backend supports them)
+      // Live social, timer & reconnection events
+      ONLINE_COUNT: 'onlineCount',
+      OPPONENT_RECONNECTING: 'opponentReconnecting',
+      OPPONENT_RECONNECTED: 'opponentReconnected',
+      TURN_TIMEOUT: 'turnTimeout',
+      SEND_REACTION: 'sendReaction',
+      SEND_CHAT: 'sendChat',
+
+      // Future matchmaking placeholders
       REQUEST_MATCHMAKING: '/* PLACEHOLDER: requestMatchmaking */',
       CANCEL_MATCHMAKING: '/* PLACEHOLDER: cancelMatchmaking */',
       OPPONENT_FOUND: '/* PLACEHOLDER: opponentFound */',
-      CREATE_ROOM: '/* PLACEHOLDER: createRoom */',
-      ROOM_UPDATE: '/* PLACEHOLDER: roomUpdate */',
-      TURN_CHANGE: '/* PLACEHOLDER: turnChange */',
-      MATCH_COMPLETE: '/* PLACEHOLDER: matchComplete */',
-      OPPONENT_RECONNECTING: '/* PLACEHOLDER: opponentReconnecting */',
-      OPPONENT_RECONNECTED: '/* PLACEHOLDER: opponentReconnected */',
-      SEND_REACTION: '/* PLACEHOLDER: sendReaction */',
-      SEND_CHAT: '/* PLACEHOLDER: sendChat */',
     },
   };
 
@@ -82,7 +69,9 @@ const SocketClient = (() => {
     try {
       socket = window.io(targetUrl, {
         transports: ['websocket', 'polling'],
-        reconnectionAttempts: 3,
+        reconnectionAttempts: 10,
+        reconnectionDelay: 800,
+        reconnectionDelayMax: 3000,
         timeout: 4000,
       });
 
@@ -104,29 +93,27 @@ const SocketClient = (() => {
         emitLocal('connect_error', err);
       });
 
-      // Bind verified backend listeners
       const { EVENTS } = CONFIG;
       socket.on(EVENTS.PLAYER_ASSIGNED, (data) => emitLocal('playerAssigned', data));
       socket.on(EVENTS.GAME_STATE, (data) => emitLocal('gameState', data));
       socket.on(EVENTS.PLAYER_LEFT, (data) => emitLocal('playerLeft', data));
       socket.on(EVENTS.ERROR_MSG, (msg) => emitLocal('errorMsg', msg));
+      socket.on(EVENTS.ONLINE_COUNT, (count) => emitLocal('onlineCount', count));
+      socket.on(EVENTS.OPPONENT_RECONNECTING, (data) => emitLocal('opponentReconnecting', data));
+      socket.on(EVENTS.OPPONENT_RECONNECTED, (data) => emitLocal('opponentReconnected', data));
+      socket.on(EVENTS.TURN_TIMEOUT, (data) => emitLocal('turnTimeout', data));
+      socket.on(EVENTS.SEND_REACTION, (data) => emitLocal('reaction', data));
+      socket.on(EVENTS.SEND_CHAT, (data) => emitLocal('chat', data));
 
       // Bind optional placeholder listeners only if replaced with real names
-      [
-        ['opponentFound', EVENTS.OPPONENT_FOUND],
-        ['roomUpdate', EVENTS.ROOM_UPDATE],
-        ['opponentReconnecting', EVENTS.OPPONENT_RECONNECTING],
-        ['opponentReconnected', EVENTS.OPPONENT_RECONNECTED],
-        ['reaction', EVENTS.SEND_REACTION],
-        ['chat', EVENTS.SEND_CHAT],
-      ].forEach(([localName, backendEvent]) => {
+      [['opponentFound', EVENTS.OPPONENT_FOUND]].forEach(([localName, backendEvent]) => {
         if (!isPlaceholder(backendEvent)) {
           socket.on(backendEvent, (data) => emitLocal(localName, data));
         }
       });
 
       return true;
-    } catch (e) {
+    } catch {
       updateConnectionUI(false, 'Demo Mode');
       return false;
     }
@@ -158,13 +145,20 @@ const SocketClient = (() => {
       );
     },
 
-    // Reusable multiplayer action helpers
-    joinRoom(roomId) {
-      return safeEmit(CONFIG.EVENTS.JOIN_ROOM, roomId);
+    joinRoom(roomId, profile) {
+      return safeEmit(CONFIG.EVENTS.JOIN_ROOM, { roomId, profile });
+    },
+
+    leaveRoom(roomId) {
+      return safeEmit(CONFIG.EVENTS.LEAVE_ROOM, { roomId });
     },
 
     makeMove(roomId, index) {
       return safeEmit(CONFIG.EVENTS.MAKE_MOVE, { roomId, index });
+    },
+
+    requestRematch(roomId) {
+      return safeEmit(CONFIG.EVENTS.REQUEST_REMATCH, { roomId });
     },
 
     resetGame(roomId, nextTurn = 'X') {

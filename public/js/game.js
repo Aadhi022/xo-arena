@@ -1,6 +1,6 @@
 /* =========================================================
    XO ARENA — GAME ENGINE & BOARD UI (js/game.js)
-   Supports Local 2P, Online Socket.IO, and Demo Mode
+   Supports Local 2P, Computer AI, Authoritative Online & Demo
    ========================================================= */
 
 const Game = (() => {
@@ -21,7 +21,7 @@ const Game = (() => {
     mode: 'local', // 'local' | 'computer' | 'room'
     aiDifficulty: 'medium',
     roomId: null,
-    mySymbol: 'X', // In local mode, user plays both sides
+    mySymbol: 'X',
     board: Array(9).fill(''),
     turn: 'X',
     roundOver: false,
@@ -29,15 +29,26 @@ const Game = (() => {
     round: 1,
     scores: { X: 0, O: 0, draws: 0 },
     players: {
-      X: { name: 'Player X', initials: 'PX', online: true },
-      O: { name: 'Player O', initials: 'PO', online: true },
+      X: { name: 'Player X', initials: 'PX', accent: 'cyan', online: true },
+      O: { name: 'Player O', initials: 'PO', accent: 'purple', online: true },
     },
     history: [],
+    rematchVotes: [],
     startTime: null,
     clockInterval: null,
+    turnTimerInterval: null,
+    turnDeadline: null,
+    serverTimeOffset: 0,
+    reconnectCountdownInterval: null,
+    resultsDelayTimer: null,
+    lastCompletedRoundKey: null,
     isReconnecting: false,
     demoOpponentTimer: null,
   };
+
+  function isLiveOnline() {
+    return state.mode === 'room' && SocketClient.isConnected() && Boolean(state.roomId);
+  }
 
   function getSymbolSVG(symbol) {
     if (symbol === 'X') {
@@ -51,6 +62,13 @@ const Game = (() => {
     </svg>`;
   }
 
+  function accentClass(accent, fallback) {
+    if (accent === 'purple') return 'avatar-o';
+    if (accent === 'teal') return 'avatar-teal';
+    if (accent === 'cyan') return 'avatar-x';
+    return fallback;
+  }
+
   function formatDuration(ms) {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
     const m = String(Math.floor(totalSec / 60)).padStart(2, '0');
@@ -62,9 +80,9 @@ const Game = (() => {
     stopClock();
     state.startTime = Date.now();
     const clockEl = document.getElementById('match-clock');
-    clockEl.textContent = '00:00';
+    if (clockEl) clockEl.textContent = '00:00';
     state.clockInterval = setInterval(() => {
-      clockEl.textContent = formatDuration(Date.now() - state.startTime);
+      if (clockEl) clockEl.textContent = formatDuration(Date.now() - state.startTime);
     }, 1000);
   }
 
@@ -72,6 +90,55 @@ const Game = (() => {
     if (state.clockInterval) {
       clearInterval(state.clockInterval);
       state.clockInterval = null;
+    }
+  }
+
+  function stopTurnTimer() {
+    if (state.turnTimerInterval) {
+      clearInterval(state.turnTimerInterval);
+      state.turnTimerInterval = null;
+    }
+    const pill = document.getElementById('turn-timer-pill');
+    if (pill) {
+      pill.classList.add('hidden');
+      pill.classList.remove('urgent');
+    }
+  }
+
+  function syncTurnTimer(turnDeadline, serverTime) {
+    if (typeof serverTime === 'number') {
+      state.serverTimeOffset = serverTime - Date.now();
+    }
+    state.turnDeadline = turnDeadline || null;
+
+    const pill = document.getElementById('turn-timer-pill');
+    if (!pill || !state.turnDeadline || state.roundOver || state.seriesOver || state.isReconnecting) {
+      stopTurnTimer();
+      return;
+    }
+
+    pill.classList.remove('hidden');
+
+    const update = () => {
+      const approxServerNow = Date.now() + state.serverTimeOffset;
+      const remainingSec = Math.max(0, Math.ceil((state.turnDeadline - approxServerNow) / 1000));
+      pill.textContent = `${remainingSec}s`;
+      pill.classList.toggle('urgent', remainingSec <= 5);
+      if (remainingSec <= 0) {
+        clearInterval(state.turnTimerInterval);
+        state.turnTimerInterval = null;
+      }
+    };
+
+    update();
+    if (state.turnTimerInterval) clearInterval(state.turnTimerInterval);
+    state.turnTimerInterval = setInterval(update, 250);
+  }
+
+  function stopReconnectCountdown() {
+    if (state.reconnectCountdownInterval) {
+      clearInterval(state.reconnectCountdownInterval);
+      state.reconnectCountdownInterval = null;
     }
   }
 
@@ -90,6 +157,7 @@ const Game = (() => {
 
   function drawWinLine(pattern, winner) {
     const svg = document.getElementById('game-win-line');
+    if (!svg) return;
     const line = svg.querySelector('line');
     if (!pattern) {
       line.classList.remove('draw');
@@ -107,7 +175,7 @@ const Game = (() => {
     line.setAttribute('y2', endY);
     line.style.stroke = winner === 'X' ? '#62CFFF' : '#B99AFF';
     line.classList.remove('draw');
-    void line.getBoundingClientRect(); // restart animation
+    void line.getBoundingClientRect();
     line.classList.add('draw');
 
     pattern.forEach((idx) => {
@@ -127,7 +195,7 @@ const Game = (() => {
       }
       cell.classList.toggle('taken', Boolean(val));
       if (!val) cell.classList.remove('win-cell');
-      cell.disabled = Boolean(val) || state.roundOver || state.isReconnecting;
+      cell.disabled = Boolean(val) || state.roundOver || state.seriesOver || state.isReconnecting;
     });
   }
 
@@ -140,11 +208,64 @@ const Game = (() => {
     spinner.classList.toggle('hidden', !showSpinner);
   }
 
+  function updateRematchButtons() {
+    const gameBtn = document.getElementById('btn-rematch');
+    const resultsBtn = document.getElementById('btn-results-rematch');
+    if (!gameBtn || !resultsBtn) return;
+
+    if (!isLiveOnline()) {
+      gameBtn.textContent = 'Rematch';
+      gameBtn.disabled = false;
+      resultsBtn.textContent = 'Rematch';
+      resultsBtn.disabled = false;
+      return;
+    }
+
+    const votes = state.rematchVotes || [];
+    const myVoted = votes.includes(state.mySymbol);
+    const count = votes.length;
+
+    let label = 'Rematch';
+    let disabled = false;
+
+    if (myVoted && count < 2) {
+      label = 'Waiting (1/2)...';
+      disabled = true;
+    } else if (!myVoted && count === 1) {
+      label = 'Accept Rematch (1/2)';
+      disabled = false;
+    }
+
+    gameBtn.textContent = label;
+    gameBtn.disabled = disabled;
+    resultsBtn.textContent = label;
+    resultsBtn.disabled = disabled;
+  }
+
   function updateHUD() {
+    const xAvatar = document.getElementById('game-x-avatar');
+    const oAvatar = document.getElementById('game-o-avatar');
     document.getElementById('game-x-name').textContent = state.players.X.name;
-    document.getElementById('game-x-avatar').textContent = state.players.X.initials;
+    xAvatar.textContent = state.players.X.initials;
+    xAvatar.className = `avatar-circle avatar-md ${accentClass(state.players.X.accent, 'avatar-x')}`;
+
     document.getElementById('game-o-name').textContent = state.players.O.name;
-    document.getElementById('game-o-avatar').textContent = state.players.O.initials;
+    oAvatar.textContent = state.players.O.initials;
+    oAvatar.className = `avatar-circle avatar-md ${accentClass(state.players.O.accent, 'avatar-o')}`;
+
+    const xStatus = document.getElementById('game-x-status');
+    const xText = document.getElementById('game-x-presence-text');
+    const oStatus = document.getElementById('game-o-status');
+    const oText = document.getElementById('game-o-presence-text');
+
+    if (xStatus && xText) {
+      xStatus.className = `presence-dot ${state.players.X.online === false ? 'reconnecting' : 'online'}`;
+      xText.textContent = state.players.X.online === false ? 'Reconnecting...' : 'Online';
+    }
+    if (oStatus && oText) {
+      oStatus.className = `presence-dot ${state.players.O.online === false ? 'reconnecting' : 'online'}`;
+      oText.textContent = state.players.O.online === false ? 'Reconnecting...' : 'Online';
+    }
 
     document.getElementById('score-x').textContent = state.scores.X;
     document.getElementById('score-o').textContent = state.scores.O;
@@ -153,16 +274,27 @@ const Game = (() => {
 
     const cardX = document.getElementById('card-player-x');
     const cardO = document.getElementById('card-player-o');
-    cardX.classList.toggle('active-turn-x', !state.roundOver && state.turn === 'X');
-    cardO.classList.toggle('active-turn-o', !state.roundOver && state.turn === 'O');
+    cardX.classList.toggle('active-turn-x', !state.roundOver && !state.seriesOver && state.turn === 'X');
+    cardO.classList.toggle('active-turn-o', !state.roundOver && !state.seriesOver && state.turn === 'O');
 
-    if (!state.isReconnecting && !state.roundOver) {
-      if (state.turn === 'X') {
-        setStatus("PLAYER X'S TURN", 'turn-x', false);
+    if (!state.isReconnecting && !state.roundOver && !state.seriesOver) {
+      if (isLiveOnline()) {
+        if (state.turn === state.mySymbol) {
+          setStatus('YOUR TURN', state.mySymbol === 'X' ? 'turn-x' : 'turn-o', false);
+        } else {
+          const oppName = state.players[state.turn]?.name || `Player ${state.turn}`;
+          setStatus(`${oppName.toUpperCase()}'S TURN`, state.turn === 'X' ? 'turn-x' : 'turn-o', false);
+        }
       } else {
-        setStatus("PLAYER O'S TURN", 'turn-o', false);
+        setStatus(
+          state.turn === 'X' ? "PLAYER X'S TURN" : "PLAYER O'S TURN",
+          state.turn === 'X' ? 'turn-x' : 'turn-o',
+          false
+        );
       }
     }
+
+    updateRematchButtons();
   }
 
   function renderHistory() {
@@ -253,8 +385,9 @@ const Game = (() => {
 
   function openResultsScreen(seriesWinner) {
     stopClock();
+    stopTurnTimer();
     state.seriesOver = true;
-    const duration = formatDuration(Date.now() - state.startTime);
+    const duration = formatDuration(Date.now() - (state.startTime || Date.now()));
 
     const isDraw = seriesWinner === 'DRAW';
     const winnerObj = !isDraw ? state.players[seriesWinner] : null;
@@ -270,7 +403,7 @@ const Game = (() => {
     const avatarEl = document.getElementById('results-winner-avatar');
     avatarEl.textContent = isDraw ? 'XO' : winnerObj.initials;
     avatarEl.className = `avatar-circle avatar-xl ${
-      isDraw ? 'avatar-teal' : seriesWinner === 'X' ? 'avatar-x' : 'avatar-o'
+      isDraw ? 'avatar-teal' : accentClass(winnerObj.accent, seriesWinner === 'X' ? 'avatar-x' : 'avatar-o')
     }`;
 
     document.getElementById('res-p1-label').textContent = state.players.X.name;
@@ -280,6 +413,7 @@ const Game = (() => {
     document.getElementById('res-draws').textContent = state.scores.draws;
     document.getElementById('res-duration').textContent = duration;
 
+    updateRematchButtons();
     UI.navigateTo('results');
     if (!isDraw) {
       SoundFX.win();
@@ -287,10 +421,16 @@ const Game = (() => {
     } else {
       SoundFX.draw();
     }
+
+    if (isLiveOnline() && window.Leaderboard && typeof window.Leaderboard.refresh === 'function') {
+      setTimeout(() => window.Leaderboard.refresh(), 500);
+    }
   }
 
-  function handleRoundComplete(result) {
+  // Local / Computer / Demo Mode round completion
+  function handleRoundCompleteLocal(result) {
     state.roundOver = true;
+    stopTurnTimer();
     drawWinLine(result.pattern, result.winner);
 
     if (result.winner === 'DRAW') {
@@ -309,7 +449,6 @@ const Game = (() => {
     updateHUD();
     renderHistory();
 
-    // Check Best-of-5 completion (first to 3 wins or 5 rounds completed)
     if (state.scores.X >= 3 || state.scores.O >= 3 || state.round >= 5) {
       const seriesWinner =
         state.scores.X > state.scores.O
@@ -317,17 +456,17 @@ const Game = (() => {
           : state.scores.O > state.scores.X
           ? 'O'
           : 'DRAW';
-      setTimeout(() => openResultsScreen(seriesWinner), 1150);
+      state.resultsDelayTimer = setTimeout(() => openResultsScreen(seriesWinner), 1150);
     } else {
       setTimeout(() => {
-        if (UI.getCurrentScreen() === 'game' && state.roundOver) {
-          nextRound();
+        if (UI.getCurrentScreen() === 'game' && state.roundOver && !isLiveOnline()) {
+          nextRoundLocal();
         }
       }, 1500);
     }
   }
 
-  function nextRound() {
+  function nextRoundLocal() {
     state.round++;
     state.board = Array(9).fill('');
     state.turn = state.round % 2 === 1 ? 'X' : 'O';
@@ -336,18 +475,12 @@ const Game = (() => {
     renderBoard();
     updateHUD();
 
-    // Sync the new round's empty board and starting turn with the server (host triggers once)
-    if (state.mode === 'room' && SocketClient.isConnected() && state.roomId && state.mySymbol === 'X') {
-      SocketClient.resetGame(state.roomId, state.turn);
-    }
-
-    // In Computer mode or Demo mode, if O starts, trigger opponent move
     if ((state.mode === 'computer' || (state.mode === 'room' && !SocketClient.isConnected())) && state.turn !== state.mySymbol) {
       scheduleDemoOpponentMove();
     }
   }
 
-  // Minimax algorithm for Unbeatable Computer AI
+  // Minimax AI for Unbeatable Computer mode
   function minimax(board, isMaximizing, aiSym, humanSym, depth = 0) {
     const res = checkWinner(board);
     if (res) {
@@ -366,17 +499,16 @@ const Game = (() => {
         }
       }
       return best;
-    } else {
-      let best = Infinity;
-      for (let i = 0; i < 9; i++) {
-        if (board[i] === '') {
-          board[i] = humanSym;
-          best = Math.min(best, minimax(board, true, aiSym, humanSym, depth + 1));
-          board[i] = '';
-        }
-      }
-      return best;
     }
+    let best = Infinity;
+    for (let i = 0; i < 9; i++) {
+      if (board[i] === '') {
+        board[i] = humanSym;
+        best = Math.min(best, minimax(board, true, aiSym, humanSym, depth + 1));
+        board[i] = '';
+      }
+    }
+    return best;
   }
 
   function findBestMinimaxMove(aiSym, humanSym) {
@@ -397,7 +529,16 @@ const Game = (() => {
     return bestMove;
   }
 
-  // Computer AI move scheduler (Easy / Medium / Unbeatable)
+  function findTacticalMove(symbol) {
+    for (const [a, b, c] of WIN_PATTERNS) {
+      const vals = [state.board[a], state.board[b], state.board[c]];
+      if (vals.filter((v) => v === symbol).length === 2 && vals.includes('')) {
+        return [a, b, c][vals.indexOf('')];
+      }
+    }
+    return null;
+  }
+
   function scheduleDemoOpponentMove() {
     clearTimeout(state.demoOpponentTimer);
     setStatus(
@@ -417,7 +558,6 @@ const Game = (() => {
       } else if (state.mode === 'computer' && state.aiDifficulty === 'hard') {
         move = findBestMinimaxMove(opp, state.mySymbol);
       } else {
-        // Medium: try winning move, then block, then center, then random
         move = findTacticalMove(opp) ?? findTacticalMove(state.mySymbol);
         if (move === null) {
           move = state.board[4] === '' ? 4 : empty[Math.floor(Math.random() * empty.length)];
@@ -425,16 +565,6 @@ const Game = (() => {
       }
       applyLocalMove(move);
     }, 550 + Math.random() * 350);
-  }
-
-  function findTacticalMove(symbol) {
-    for (const [a, b, c] of WIN_PATTERNS) {
-      const vals = [state.board[a], state.board[b], state.board[c]];
-      if (vals.filter((v) => v === symbol).length === 2 && vals.includes('')) {
-        return [a, b, c][vals.indexOf('')];
-      }
-    }
-    return null;
   }
 
   function applyLocalMove(index) {
@@ -445,7 +575,7 @@ const Game = (() => {
 
     const result = checkWinner(state.board);
     if (result) {
-      handleRoundComplete(result);
+      handleRoundCompleteLocal(result);
     } else {
       state.turn = state.turn === 'X' ? 'O' : 'X';
       updateHUD();
@@ -456,10 +586,9 @@ const Game = (() => {
   }
 
   function handleCellClick(index) {
-    if (state.roundOver || state.isReconnecting || state.board[index] !== '') return;
+    if (state.roundOver || state.seriesOver || state.isReconnecting || state.board[index] !== '') return;
 
-    // Live Socket.IO online mode
-    if (state.mode === 'room' && SocketClient.isConnected() && state.roomId) {
+    if (isLiveOnline()) {
       if (state.turn !== state.mySymbol) {
         UI.toast("Wait for your opponent's move.", 'info', 1800);
         return;
@@ -468,33 +597,150 @@ const Game = (() => {
       return;
     }
 
-    // Demo online mode: prevent clicking during opponent's turn
     if (state.mode !== 'local' && state.turn !== state.mySymbol) return;
-
     applyLocalMove(index);
   }
 
-  function setOpponentReconnecting(reconnecting) {
+  function setOpponentReconnecting(reconnecting, message = '', graceSeconds = 0) {
+    stopReconnectCountdown();
     state.isReconnecting = reconnecting;
     const overlay = document.getElementById('board-reconnect-overlay');
-    const oStatus = document.getElementById('game-o-status');
-    const oText = document.getElementById('game-o-presence-text');
+    const textEl = document.getElementById('reconnect-overlay-text');
 
     overlay.classList.toggle('hidden', !reconnecting);
     if (reconnecting) {
+      stopTurnTimer();
       setStatus('Reconnecting...', 'warn', true);
-      oStatus.className = 'presence-dot reconnecting';
-      oText.textContent = 'Reconnecting...';
+      if (graceSeconds > 0 && textEl) {
+        let secs = graceSeconds;
+        textEl.textContent = `${message} (${secs}s)`;
+        state.reconnectCountdownInterval = setInterval(() => {
+          secs -= 1;
+          if (secs <= 0) {
+            stopReconnectCountdown();
+            textEl.textContent = `${message}`;
+          } else {
+            textEl.textContent = `${message} (${secs}s)`;
+          }
+        }, 1000);
+      } else if (textEl) {
+        textEl.textContent = message || 'Your opponent disconnected. Reconnecting...';
+      }
     } else {
-      oStatus.className = 'presence-dot online';
-      oText.textContent = 'Online';
       updateHUD();
     }
     renderBoard();
   }
 
-  function startMatch({ mode, roomId = null, mySymbol = 'X', aiDifficulty = 'medium', playerX, playerO }) {
+  function applyServerState(room) {
+    if (!room || !Array.isArray(room.board)) return;
+
+    const prevBoard = [...state.board];
+    const prevSeriesOver = state.seriesOver;
+    const prevRematchVotes = [...state.rematchVotes];
+
+    // Update profiles from server
+    if (room.playerProfiles) {
+      if (room.playerProfiles.X) {
+        state.players.X = {
+          ...room.playerProfiles.X,
+          online: room.playerProfiles.X.connected !== false,
+        };
+      }
+      if (room.playerProfiles.O) {
+        state.players.O = {
+          ...room.playerProfiles.O,
+          online: room.playerProfiles.O.connected !== false,
+        };
+      }
+    }
+
+    // Play move sound when a new mark appears
+    const changedIdx = room.board.findIndex((val, idx) => val && val !== prevBoard[idx]);
+    if (changedIdx !== -1 && UI.getCurrentScreen() === 'game') {
+      room.board[changedIdx] === 'X' ? SoundFX.moveX() : SoundFX.moveO();
+    }
+
+    state.board = [...room.board];
+    state.turn = room.turn;
+    state.round = room.round || 1;
+    state.scores = room.scores ? { ...room.scores } : state.scores;
+    state.history = Array.isArray(room.history) ? [...room.history] : state.history;
+    state.rematchVotes = Array.isArray(room.rematchVotes) ? [...room.rematchVotes] : [];
+    state.roundOver = Boolean(room.winner);
+    state.seriesOver = Boolean(room.seriesOver);
+
+    // Notify when opponent requests a rematch
+    if (
+      state.rematchVotes.length === 1 &&
+      prevRematchVotes.length === 0 &&
+      !state.rematchVotes.includes(state.mySymbol)
+    ) {
+      const voterSym = state.rematchVotes[0];
+      const voterName = state.players[voterSym]?.name || `Player ${voterSym}`;
+      UI.toast(`${voterName} wants a rematch! Click Accept Rematch.`, 'info', 4000);
+    }
+
+    // Both players accepted rematch — return from results screen to board
+    if (prevSeriesOver && !state.seriesOver) {
+      clearTimeout(state.resultsDelayTimer);
+      state.lastCompletedRoundKey = null;
+      drawWinLine(null);
+      startClock();
+      UI.navigateTo('game');
+      UI.toast('Rematch accepted! New series started.', 'success');
+    }
+
+    // Update opponent reconnection overlay based on server seat connection flags
+    const oppSym = state.mySymbol === 'X' ? 'O' : 'X';
+    const oppProfile = room.playerProfiles ? room.playerProfiles[oppSym] : null;
+    if (oppProfile && oppProfile.connected === false) {
+      if (!state.isReconnecting) {
+        setOpponentReconnecting(true, `${oppProfile.name} disconnected. Waiting to reconnect...`, 20);
+      }
+    } else if (oppProfile && oppProfile.connected === true && state.isReconnecting) {
+      setOpponentReconnecting(false);
+    }
+
+    renderBoard();
+    renderHistory();
+
+    if (room.winner) {
+      stopTurnTimer();
+      drawWinLine(room.winPattern || null, room.winner);
+      const roundKey = `${state.round}-${room.winner}-${state.scores.X}-${state.scores.O}-${state.scores.draws}`;
+      if (state.lastCompletedRoundKey !== roundKey) {
+        state.lastCompletedRoundKey = roundKey;
+        if (room.winner === 'DRAW') {
+          SoundFX.draw();
+          setStatus('ROUND DRAW!', '', false);
+        } else {
+          SoundFX.win();
+          const wName = state.players[room.winner]?.name || `Player ${room.winner}`;
+          setStatus(`${wName.toUpperCase()} WINS ROUND!`, room.winner === 'X' ? 'turn-x' : 'turn-o', false);
+        }
+      }
+
+      if (room.seriesOver && !prevSeriesOver) {
+        clearTimeout(state.resultsDelayTimer);
+        state.resultsDelayTimer = setTimeout(() => {
+          openResultsScreen(room.seriesWinner || 'DRAW');
+        }, 1150);
+      }
+    } else {
+      drawWinLine(null);
+      syncTurnTimer(room.turnDeadline, room.serverTime);
+    }
+
+    updateHUD();
+  }
+
+  function startMatch({ mode, roomId = null, mySymbol = 'X', aiDifficulty = 'medium', playerX, playerO, serverState = null }) {
     clearTimeout(state.demoOpponentTimer);
+    clearTimeout(state.resultsDelayTimer);
+    stopTurnTimer();
+    stopReconnectCountdown();
+
     state.mode = mode;
     state.aiDifficulty = aiDifficulty;
     state.roomId = roomId;
@@ -506,10 +752,12 @@ const Game = (() => {
     state.round = 1;
     state.scores = { X: 0, O: 0, draws: 0 };
     state.history = [];
+    state.rematchVotes = [];
+    state.lastCompletedRoundKey = null;
     state.isReconnecting = false;
 
-    state.players.X = playerX || { name: 'Player X', initials: 'PX', online: true };
-    state.players.O = playerO || { name: 'Player O', initials: 'PO', online: true };
+    state.players.X = playerX || { name: 'Player X', initials: 'PX', accent: 'cyan', online: true };
+    state.players.O = playerO || { name: 'Player O', initials: 'PO', accent: 'purple', online: true };
 
     const label =
       mode === 'local'
@@ -531,14 +779,24 @@ const Game = (() => {
     updateHUD();
     startClock();
     UI.navigateTo('game');
+
+    if (serverState) {
+      applyServerState(serverState);
+    }
   }
 
   function rematch() {
     SoundFX.click();
-    if (state.mode !== 'local' && SocketClient.isConnected() && state.roomId) {
-      SocketClient.resetGame(state.roomId);
-      UI.toast('Rematch requested!', 'info');
+    if (isLiveOnline()) {
+      SocketClient.requestRematch(state.roomId);
+      if (!state.rematchVotes.includes(state.mySymbol)) {
+        state.rematchVotes.push(state.mySymbol);
+      }
+      updateRematchButtons();
+      UI.toast('Rematch vote sent! Waiting for opponent...', 'info', 2500);
+      return;
     }
+
     startMatch({
       mode: state.mode,
       roomId: state.roomId,
@@ -556,7 +814,15 @@ const Game = (() => {
       okLabel: 'Leave Match',
       onConfirm: () => {
         clearTimeout(state.demoOpponentTimer);
+        clearTimeout(state.resultsDelayTimer);
         stopClock();
+        stopTurnTimer();
+        stopReconnectCountdown();
+        if (state.mode === 'room' && state.roomId) {
+          SocketClient.leaveRoom(state.roomId);
+          RoomLobby.clearActiveRoom();
+        }
+        state.roomId = null;
         UI.navigateTo('modes');
         UI.toast('Returned to Arena Lobby.', 'info');
       },
@@ -584,6 +850,13 @@ const Game = (() => {
     document.getElementById('btn-results-rematch').addEventListener('click', rematch);
     document.getElementById('btn-results-lobby').addEventListener('click', () => {
       SoundFX.click();
+      stopTurnTimer();
+      stopClock();
+      if (state.mode === 'room' && state.roomId) {
+        SocketClient.leaveRoom(state.roomId);
+        RoomLobby.clearActiveRoom();
+      }
+      state.roomId = null;
       UI.navigateTo('modes');
     });
 
@@ -603,7 +876,7 @@ const Game = (() => {
       });
     });
 
-    // Toggle chat panel visibility on mobile/desktop
+    // Toggle chat panel visibility
     document.getElementById('btn-toggle-chat').addEventListener('click', () => {
       const chat = document.getElementById('chat-panel');
       chat.classList.toggle('hidden');
@@ -626,7 +899,7 @@ const Game = (() => {
     // Demo helper to preview Opponent Disconnected / Reconnecting UX
     document.getElementById('btn-sim-disconnect').addEventListener('click', () => {
       if (state.isReconnecting) return;
-      setOpponentReconnecting(true);
+      setOpponentReconnecting(true, 'Opponent disconnected — attempting to reconnect...', 3);
       UI.toast('Opponent disconnected — attempting to reconnect...', 'info', 2600);
       setTimeout(() => {
         setOpponentReconnecting(false);
@@ -634,36 +907,54 @@ const Game = (() => {
       }, 2800);
     });
 
-    // Socket.IO live backend listeners (verified backend contract)
+    // Socket.IO live listeners
     SocketClient.on('playerAssigned', ({ symbol, roomId }) => {
       state.mySymbol = symbol;
       state.roomId = roomId;
     });
 
     SocketClient.on('gameState', (room) => {
-      if (!room || !Array.isArray(room.board)) return;
-      state.board = [...room.board];
-      state.turn = room.turn;
-      renderBoard();
-      const playerCount = Object.keys(room.players || {}).length;
-      if (playerCount < 2) {
-        setStatus('Waiting for opponent...', 'warn', true);
-      } else if (room.winner) {
-        if (!state.roundOver) {
-          const res = checkWinner(state.board) || { winner: room.winner, pattern: null };
-          handleRoundComplete(res);
-        }
-      } else {
-        state.roundOver = false;
-        drawWinLine(null);
-        updateHUD();
-      }
+      if (state.mode !== 'room') return;
+      applyServerState(room);
     });
 
-    SocketClient.on('playerLeft', () => {
-      setOpponentReconnecting(true);
-      document.getElementById('reconnect-overlay-text').textContent =
-        'Your opponent disconnected. Waiting for reconnection...';
+    SocketClient.on('chat', ({ name, text }) => {
+      if (!text) return;
+      appendChat(name ? `${name}: ${text}` : text, 'opponent');
+      SoundFX.click();
+    });
+
+    SocketClient.on('reaction', ({ symbol, reaction }) => {
+      if (!reaction) return;
+      showReaction(symbol || (state.mySymbol === 'X' ? 'O' : 'X'), reaction);
+      SoundFX.click();
+    });
+
+    SocketClient.on('turnTimeout', ({ name }) => {
+      UI.toast(`Time's up! Auto-moved for ${name}.`, 'info', 2500);
+    });
+
+    SocketClient.on('opponentReconnecting', ({ name, graceSeconds }) => {
+      const label = name ? `${name} disconnected.` : 'Your opponent disconnected.';
+      setOpponentReconnecting(true, `${label} Holding seat...`, graceSeconds || 20);
+      UI.toast(`${label} Waiting ${graceSeconds || 20}s to reconnect.`, 'info', 3000);
+    });
+
+    SocketClient.on('opponentReconnected', ({ name }) => {
+      setOpponentReconnecting(false);
+      UI.toast(`${name || 'Opponent'} reconnected!`, 'success', 2400);
+    });
+
+    SocketClient.on('playerLeft', (payload) => {
+      const name = payload?.name || 'Your opponent';
+      const expired = Boolean(payload?.expired);
+      setOpponentReconnecting(
+        true,
+        expired
+          ? `${name} failed to reconnect. Room seat is now open.`
+          : `${name} left the match.`
+      );
+      UI.toast(expired ? `${name}'s reconnect window expired.` : `${name} left the match.`, 'error', 3500);
     });
 
     SocketClient.on('errorMsg', (msg) => UI.toast(msg, 'error'));
