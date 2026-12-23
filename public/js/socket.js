@@ -167,8 +167,8 @@ const SocketClient = (() => {
       return safeEmit(CONFIG.EVENTS.MAKE_MOVE, { roomId, index });
     },
 
-    resetGame(roomId) {
-      return safeEmit(CONFIG.EVENTS.RESET_GAME, roomId);
+    resetGame(roomId, nextTurn = 'X') {
+      return safeEmit(CONFIG.EVENTS.RESET_GAME, { roomId, nextTurn });
     },
 
     requestMatchmaking(playerProfile) {

@@ -336,6 +336,11 @@ const Game = (() => {
     renderBoard();
     updateHUD();
 
+    // Sync the new round's empty board and starting turn with the server (host triggers once)
+    if (state.mode === 'room' && SocketClient.isConnected() && state.roomId && state.mySymbol === 'X') {
+      SocketClient.resetGame(state.roomId, state.turn);
+    }
+
     // In Computer mode or Demo mode, if O starts, trigger opponent move
     if ((state.mode === 'computer' || (state.mode === 'room' && !SocketClient.isConnected())) && state.turn !== state.mySymbol) {
       scheduleDemoOpponentMove();
@@ -644,8 +649,10 @@ const Game = (() => {
       if (playerCount < 2) {
         setStatus('Waiting for opponent...', 'warn', true);
       } else if (room.winner) {
-        const res = checkWinner(state.board) || { winner: room.winner, pattern: null };
-        handleRoundComplete(res);
+        if (!state.roundOver) {
+          const res = checkWinner(state.board) || { winner: room.winner, pattern: null };
+          handleRoundComplete(res);
+        }
       } else {
         state.roundOver = false;
         drawWinLine(null);
