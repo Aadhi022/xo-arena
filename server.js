@@ -83,12 +83,14 @@ io.on("connection", (socket) => {
     io.to(roomId).emit("gameState", room);
   });
 
-  // 3. Rematch / Reset
-  socket.on("resetGame", (roomId) => {
+  // 3. Rematch / Reset (supports alternating starting player per round)
+  socket.on("resetGame", (payload) => {
+    const roomId = typeof payload === "string" ? payload : payload?.roomId;
+    const nextTurn = typeof payload === "object" && payload?.nextTurn ? payload.nextTurn : "X";
     const room = rooms[roomId];
     if (!room) return;
     room.board = Array(9).fill("");
-    room.turn = "X";
+    room.turn = nextTurn;
     room.winner = null;
     io.to(roomId).emit("gameState", room);
   });
