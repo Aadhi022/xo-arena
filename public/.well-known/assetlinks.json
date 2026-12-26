@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "com.onrender.xo_arena_o82b.twa",
+        "sha256_cert_fingerprints": ["77:0F:9C:42:7A:6B:7C:B2:9D:EA:C7:83:3B:79:BF:B7:0D:54:4D:8F:4F:59:30:3A:19:2F:2C:6D:72:BE:1E:2A"]
+      }
+    }]

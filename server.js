@@ -25,7 +25,7 @@ const WIN_PATTERNS = [
 ];
 
 app.use(express.json());
-app.use(express.static("public"));
+app.use(express.static("public", { dotfiles: "allow" }));
 
 // API Routes
 app.get("/api/health", (_req, res) => {
